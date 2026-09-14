@@ -892,13 +892,23 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
       )}
 
       {/* Column headers */}
-      <div style={{ display: "grid", gridTemplateColumns: "28px 32px 1fr 80px 80px 105px", gap: 4, alignItems: "center", marginBottom: 8, paddingBottom: 8, borderBottom: `1px solid ${T.border}` }}>
+      <div style={{ display: "grid", gridTemplateColumns: "28px 32px 1fr 78px 78px 100px", gap: 4, alignItems: "center", marginBottom: 8, paddingBottom: 8, padding: "0 6px 8px 6px", borderBottom: `1px solid ${T.border}` }}>
         <div/>
         <div/>
         <span style={{ fontSize: 10, color: T.subtle, fontWeight: 700, textTransform: "uppercase" }}>Categoría</span>
         <span style={{ fontSize: 10, color: T.subtle, fontWeight: 700, textAlign: "center" }}>Actual</span>
         <span style={{ fontSize: 10, color: T.subtle, fontWeight: 700, textAlign: "center" }}>{refMonth}</span>
         <span style={{ fontSize: 10, color: T.subtle, fontWeight: 700, textAlign: "center" }}>Límite</span>
+      </div>
+
+      {/* Leyenda semáforo */}
+      <div style={{ display: "flex", gap: 10, justifyContent: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        {[["#27ae60","< 50%"],["#f1c40f","50-80%"],["#e67e22","80-100%"],["#e74c3c","Excedido"]].map(([col,lbl]) => (
+          <div key={lbl} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+            <span style={{ width: 8, height: 8, borderRadius: 2, background: col, display: "inline-block" }}/>
+            <span style={{ fontSize: 9, color: T.subtle }}>{lbl}</span>
+          </div>
+        ))}
       </div>
 
       {categories.map(c => {
@@ -908,31 +918,48 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
         const diff    = limit > 0 ? limit - ref : 0;
         const overCurrent = limit > 0 && current > limit;
         const checked = isChecked(c.id);
+        // Semáforo: % gastado del límite
+        const usedPct = limit > 0 ? Math.min(current / limit * 100, 100) : 0;
+        const semColor = limit === 0 ? T.border
+          : usedPct >= 100 ? "#e74c3c"       // rojo
+          : usedPct >= 80  ? "#e67e22"       // naranja
+          : usedPct >= 50  ? "#f1c40f"       // amarillo
+          : "#27ae60";                        // verde
         return (
-          <div key={c.id} style={{ display: "grid", gridTemplateColumns: "28px 32px 1fr 80px 80px 105px", gap: 4, alignItems: "center", marginBottom: 8, opacity: checked ? 0.28 : 1, transition: "all .25s", background: checked ? "#c8c8c8" : "transparent", borderRadius: 10, padding: "4px 6px", filter: checked ? "grayscale(1)" : "none" }}>
-            {/* Checkbox */}
-            <div onClick={() => toggleChecked(c.id)} style={{ cursor: "pointer", width: 22, height: 22, borderRadius: 6, border: `2px solid ${checked ? T.accent : T.border}`, background: checked ? T.accent : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all .15s" }}>
-              {checked && <svg width="12" height="12" viewBox="0 0 12 12"><polyline points="2,6 5,9 10,3" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
-            </div>
-            <CatIcon icon={c.icon} size={28}/>
-            <span style={{ color: T.text, fontSize: 12, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textDecoration: checked ? "line-through" : "none" }}>{c.name}</span>
-            <div style={{ textAlign: "center" }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: overCurrent ? T.warn : current > 0 ? T.accent : T.subtle }}>
-                {current > 0 ? fmt(current) : "—"}
+          <div key={c.id} style={{ marginBottom: 8, opacity: checked ? 0.3 : 1, transition: "all .25s", background: checked ? "#c8c8c8" : "transparent", borderRadius: 10, padding: "4px 6px", filter: checked ? "grayscale(1)" : "none" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "28px 32px 1fr 78px 78px 100px", gap: 4, alignItems: "center" }}>
+              {/* Checkbox */}
+              <div onClick={() => toggleChecked(c.id)} style={{ cursor: "pointer", width: 22, height: 22, borderRadius: 6, border: `2px solid ${checked ? T.accent : T.border}`, background: checked ? T.accent : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, transition: "all .15s" }}>
+                {checked && <svg width="12" height="12" viewBox="0 0 12 12"><polyline points="2,6 5,9 10,3" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
               </div>
-              {overCurrent && !checked && <div style={{ fontSize: 8, color: T.warn }}>⚠️</div>}
-            </div>
-            <div style={{ textAlign: "center" }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: ref > 0 ? T.text : T.subtle }}>
-                {ref > 0 ? fmt(ref) : "—"}
-              </div>
-              {!checked && limit > 0 && ref > 0 && (
-                <div style={{ fontSize: 8, color: diff >= 0 ? T.accentMd : T.warn, fontWeight: 600 }}>
-                  {diff >= 0 ? `+${fmt(diff)}` : fmt(diff)}
+              <CatIcon icon={c.icon} size={28}/>
+              <span style={{ color: T.text, fontSize: 12, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textDecoration: checked ? "line-through" : "none" }}>{c.name}</span>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: overCurrent ? T.warn : current > 0 ? T.accent : T.subtle }}>
+                  {current > 0 ? fmt(current) : "—"}
                 </div>
-              )}
+              </div>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: ref > 0 ? T.text : T.subtle }}>
+                  {ref > 0 ? fmt(ref) : "—"}
+                </div>
+                {!checked && limit > 0 && ref > 0 && (
+                  <div style={{ fontSize: 8, color: diff >= 0 ? T.accentMd : T.warn, fontWeight: 600 }}>
+                    {diff >= 0 ? `+${fmt(diff)}` : fmt(diff)}
+                  </div>
+                )}
+              </div>
+              <AmountInp value={vals[c.id] || ""} onChange={v => setVals(vs => ({ ...vs, [c.id]: v }))} placeholder="0,00" style={{ marginBottom: 0 }} inputStyle={{ fontSize: 11, fontWeight: 600, padding: "6px 6px" }} />
             </div>
-            <AmountInp value={vals[c.id] || ""} onChange={v => setVals(vs => ({ ...vs, [c.id]: v }))} placeholder="0,00" style={{ marginBottom: 0 }} inputStyle={{ fontSize: 11, fontWeight: 600, padding: "6px 6px" }} />
+            {/* Barra semáforo */}
+            {limit > 0 && !checked && (
+              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, paddingLeft: 64 }}>
+                <div style={{ flex: 1, height: 5, background: T.bg, borderRadius: 3, overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${usedPct}%`, background: semColor, borderRadius: 3, transition: "width .4s, background .3s" }}/>
+                </div>
+                <span style={{ fontSize: 9, fontWeight: 700, color: semColor, minWidth: 30, textAlign: "right" }}>{usedPct.toFixed(0)}%</span>
+              </div>
+            )}
           </div>
         );
       })}
@@ -946,7 +973,7 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
         const pct        = totalLimit > 0 ? Math.min(sumCats / totalLimit * 100, 100) : 0;
         if (sumCats === 0) return null;
         return (
-          <div style={{ position: "sticky", bottom: 0, background: T.surface, borderTop: `2px solid ${T.border}`, marginTop: 8, paddingTop: 12 }}>
+          <div style={{ position: "sticky", bottom: -1, background: T.surface, borderTop: `2px solid ${T.border}`, marginTop: 10, paddingTop: 12, paddingBottom: 10, marginLeft: -20, marginRight: -20, paddingLeft: 20, paddingRight: 20, zIndex: 5, boxShadow: "0 -4px 12px rgba(0,0,0,.06)" }}>
             {totalLimit > 0 && (
               <div style={{ marginBottom: 10 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: T.muted, marginBottom: 4 }}>
