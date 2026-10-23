@@ -784,6 +784,16 @@ function ExpenseModal({ expense, categories, onSave, onClose, onAddCategory, def
 function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChecked, onSaveChecked }) {
   const [vals, setVals] = useState({ ...budgets });
 
+  // Si el presupuesto todavía no había cargado desde Firebase cuando se abrió
+  // el modal, re-sincronizar apenas llegan los datos reales (evita ver 0,00).
+  const budgetsLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!budgetsLoadedRef.current && Object.keys(budgets || {}).length > 0) {
+      setVals({ ...budgets });
+      budgetsLoadedRef.current = true;
+    }
+  }, [budgets]);
+
   // Monthly key for checked state — auto-resets each month
   const monthKey = currentMonth();
   const checkedIds = new Set(budgetChecked[monthKey] || []);
@@ -2132,6 +2142,8 @@ export default function App() {
     setCategories(data); storage.set("categories", JSON.stringify(data)).catch(() => {});
   };
   const saveBudgets = (data) => {
+    // Protección: nunca sobreescribir presupuestos con datos vacíos por error de carga
+    if (!firebaseLoaded.current) return;
     setBudgets(data);
     storage.set("budgets", JSON.stringify(data)).catch(() => {});
     // Guardar snapshot para el período actual
