@@ -1019,117 +1019,133 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
   );
 }
 
-// ── Asesor IA ────────────────────────────────────────────────
-function buildAdvisorContext({ expenses, categories, budgets, currency }) {
-  const catMap = Object.fromEntries(categories.map(c => [c.id, c]));
+// ── Asesor (sin IA, reglas locales, costo cero) ──────────────
+function analyzeSpending({ expenses, categories, budgets }) {
   const now = new Date();
-  const curMonth = now.toISOString().slice(0, 7);
-  const months = [];
-  for (let i = 0; i < 4; i++) months.push(new Date(now.getFullYear(), now.getMonth() - i, 1).toISOString().slice(0, 7));
+  const day = now.getDate();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const curKey = now.toISOString().slice(0, 7);
+  const prevKey = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().slice(0, 7);
+  const pad = n => String(n).padStart(2, "0");
+  const catMap = Object.fromEntries(categories.map(c => [c.id, c]));
 
-  const byMonth = {};
-  months.forEach(m => { byMonth[m] = {}; });
-  expenses.forEach(e => {
-    const m = e.date.slice(0, 7);
-    if (!byMonth[m]) return;
-    const name = catMap[e.catId]?.name || "Sin categoría";
-    byMonth[m][name] = (byMonth[m][name] || 0) + e.amount;
+  const cur = expenses.filter(e => e.date.startsWith(curKey));
+  const prevFull = expenses.filter(e => e.date.startsWith(prevKey));
+  const prevSame = prevFull.filter(e => e.date <= `${prevKey}-${pad(day)}`);
+  const sum = arr => arr.reduce((t, e) => t + e.amount, 0);
+  const byCat = arr => { const o = {}; arr.forEach(e => { o[e.catId] = (o[e.catId] || 0) + e.amount; }); return o; };
+
+  const curTotal = sum(cur), prevTotal = sum(prevFull), prevSameTotal = sum(prevSame);
+  const projected = day > 0 ? (curTotal / day) * daysInMonth : curTotal;
+  const curCat = byCat(cur), prevCat = byCat(prevSame);
+
+  // Categorías que crecieron vs. mismo tramo del mes anterior
+  const growth = Object.keys(curCat).map(id => {
+    const c = curCat[id], p = prevCat[id] || 0, diff = c - p;
+    return { id, name: catMap[id]?.name || "Sin categoría", icon: catMap[id]?.icon, cur: c, prev: p, diff, pct: p > 0 ? diff / p * 100 : null };
+  }).filter(g => g.diff > 0 && g.cur > curTotal * 0.04 && (g.pct === null || g.pct >= 15)).sort((a, b) => b.diff - a.diff).slice(0, 5);
+
+  // Presupuestos
+  const period = budgets.__period || "month";
+  const limits = categories.filter(c => Number(budgets[c.id]) > 0).map(c => {
+    const limit = Number(budgets[c.id]), spent = curCat[c.id] || 0;
+    return { id: c.id, name: c.name, icon: c.icon, limit, spent, pct: spent / limit * 100 };
   });
-  const totals = Object.fromEntries(months.map(m => [m, Math.round(Object.values(byMonth[m]).reduce((s, v) => s + v, 0))]));
-  Object.keys(byMonth).forEach(m => Object.keys(byMonth[m]).forEach(k => { byMonth[m][k] = Math.round(byMonth[m][k]); }));
+  const over = limits.filter(l => l.pct > 100).sort((a, b) => b.pct - a.pct);
+  const near = limits.filter(l => l.pct >= 80 && l.pct <= 100).sort((a, b) => b.pct - a.pct);
+  const totalLimit = Number(budgets.__total) || 0;
 
-  const curExp = expenses.filter(e => e.date.startsWith(curMonth)).sort((a, b) => b.amount - a.amount);
-  const subTotals = {};
-  curExp.forEach(e => {
-    const cat = catMap[e.catId];
-    const sub = cat?.subcats?.find(x => x.id === e.subCatId)?.name;
-    if (!cat) return;
-    const k = sub ? `${cat.name} › ${sub}` : cat.name;
-    subTotals[k] = (subTotals[k] || 0) + e.amount;
+  // Gastos que se repiten (suscripciones, cafés, delivery…)
+  const groups = {};
+  cur.concat(prevFull).forEach(e => {
+    const k = (e.desc || "").trim().toLowerCase();
+    if (!k) return;
+    const g = groups[k] || (groups[k] = { desc: e.desc.trim(), n: 0, total: 0 });
+    g.n++; g.total += e.amount;
   });
+  const repeated = Object.values(groups).filter(g => g.n >= 3).sort((a, b) => b.total - a.total).slice(0, 5);
 
-  const limits = {};
-  categories.forEach(c => { const l = Number(budgets[c.id]); if (l > 0) limits[c.name] = l; });
+  // Concentración
+  const ranked = Object.keys(curCat).map(id => ({ name: catMap[id]?.name || "Sin categoría", icon: catMap[id]?.icon, amount: curCat[id] })).sort((a, b) => b.amount - a.amount);
+  const top3 = ranked.slice(0, 3);
+  const top3pct = curTotal > 0 ? sum(top3.map(t => ({ amount: t.amount }))) / curTotal * 100 : 0;
 
-  return {
-    moneda: currency,
-    fecha_hoy: now.toISOString().slice(0, 10),
-    mes_actual: curMonth,
-    dia_del_mes: now.getDate(),
-    total_por_mes: totals,
-    gasto_por_categoria_por_mes: byMonth,
-    gasto_mes_actual_por_subcategoria: Object.fromEntries(Object.entries(subTotals).map(([k, v]) => [k, Math.round(v)]).sort((a, b) => b[1] - a[1]).slice(0, 40)),
-    mayores_gastos_mes_actual: curExp.slice(0, 25).map(e => ({ fecha: e.date, monto: Math.round(e.amount), categoria: catMap[e.catId]?.name || "Sin categoría", detalle: e.desc || "" })),
-    presupuesto: { periodo: budgets.__period || "month", limite_total: Number(budgets.__total) || 0, limites_por_categoria: limits },
-  };
+  // Ahorro potencial: volver al nivel anterior en lo que creció + 10% en las 3 mayores
+  const backToPrev = growth.reduce((t, g) => t + (g.prev > 0 ? g.diff : g.diff * 0.5), 0);
+  const tenPct = top3.reduce((t, x) => t + x.amount * 0.1, 0);
+
+  return { day, daysInMonth, curKey, prevKey, curTotal, prevTotal, prevSameTotal, projected, growth, over, near, totalLimit, period, repeated, top3, top3pct, backToPrev, tenPct, hasData: curTotal > 0 || prevTotal > 0 };
 }
 
-function AdvisorModal({ expenses, categories, budgets, currency, onClose }) {
-  const [msgs, setMsgs] = useState([]);
-  const [input, setInput] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const endRef = useRef(null);
-  const context = useMemo(() => buildAdvisorContext({ expenses, categories, budgets, currency }), [expenses, categories, budgets, currency]);
-
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, loading]);
-
-  const send = async (text) => {
-    const content = (text ?? input).trim();
-    if (!content || loading) return;
-    const next = [...msgs, { role: "user", content }];
-    setMsgs(next); setInput(""); setError(""); setLoading(true);
-    try {
-      const r = await fetch("/api/advisor", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: next, context }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || "No se pudo consultar al asesor.");
-      setMsgs([...next, { role: "assistant", content: data.reply }]);
-    } catch (e) {
-      setError(e.message || "Error de conexión.");
-    } finally { setLoading(false); }
-  };
-
-  const quick = [
-    "¿Dónde puedo recortar este mes?",
-    "¿Qué categorías crecieron más vs. el mes pasado?",
-    "¿Voy bien con mi presupuesto?",
-    "Armame un plan para ahorrar 10% más",
-  ];
+function AdvisorModal({ expenses, categories, budgets, onClose }) {
+  const a = useMemo(() => analyzeSpending({ expenses, categories, budgets }), [expenses, categories, budgets]);
+  const diff = a.curTotal - a.prevSameTotal;
+  const diffPct = a.prevSameTotal > 0 ? diff / a.prevSameTotal * 100 : null;
+  const box = { background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 14, padding: "12px 14px", marginBottom: 10 };
+  const title = t => <div style={{ fontSize: 11, color: T.muted, fontWeight: 700, letterSpacing: .8, textTransform: "uppercase", marginBottom: 8 }}>{t}</div>;
+  const row = (key, left, right, color) => (
+    <div key={key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "5px 0", fontSize: 13 }}>
+      <span style={{ color: T.text, display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>{left}</span>
+      <span style={{ fontWeight: 700, color: color || T.text, whiteSpace: "nowrap" }}>{right}</span>
+    </div>
+  );
+  const named = (icon, name) => <><CatIcon icon={icon} size={20}/><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span></>;
 
   return (
-    <Modal title="🤖 Asesor IA" onClose={onClose} wide={true}>
-      <div style={{ display: "flex", flexDirection: "column", height: "min(62vh, 520px)" }}>
-        <div style={{ flex: 1, overflowY: "auto", paddingRight: 4 }}>
-          {msgs.length === 0 && (
-            <div>
-              <p style={{ fontSize: 13, color: T.muted, marginBottom: 12, lineHeight: 1.5 }}>
-                Analizo tus gastos, categorías y presupuestos reales para decirte dónde recortar. Preguntame lo que quieras:
-              </p>
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {quick.map(q => (
-                  <button key={q} onClick={() => send(q)} style={{ textAlign: "left", background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 12, padding: "10px 12px", color: T.text, fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>{q}</button>
-                ))}
-              </div>
+    <Modal title="💡 Asesor de gastos" onClose={onClose} wide={true}>
+      {!a.hasData ? (
+        <p style={{ fontSize: 13, color: T.muted }}>Todavía no hay gastos de este mes ni del anterior para analizar. Cargá algunos y volvé.</p>
+      ) : (
+        <div style={{ maxHeight: "68vh", overflowY: "auto", paddingRight: 2 }}>
+          <div style={box}>
+            {title(`Resumen · día ${a.day} de ${a.daysInMonth}`)}
+            {row("c", "Gastado este mes", fmt(a.curTotal))}
+            {row("p", "Mismo tramo del mes anterior", fmt(a.prevSameTotal))}
+            {diffPct !== null && row("d", diff > 0 ? "Gastás más" : "Gastás menos", `${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))} (${Math.abs(diffPct).toFixed(0)}%)`, diff > 0 ? T.warn : T.accentMd)}
+            {row("f", "Proyección a fin de mes", fmt(a.projected), a.prevTotal > 0 && a.projected > a.prevTotal ? T.warn : T.text)}
+            {a.prevTotal > 0 && row("pt", "Total mes anterior", fmt(a.prevTotal))}
+            {a.totalLimit > 0 && row("l", "Límite total de presupuesto", fmt(a.totalLimit), a.projected > a.totalLimit ? T.warn : T.accentMd)}
+          </div>
+
+          {(a.over.length > 0 || a.near.length > 0) && (
+            <div style={box}>
+              {title("Presupuesto por categoría")}
+              {a.over.map(l => row("o" + l.id, named(l.icon, l.name), `Excedido ${fmt(l.spent - l.limit)}`, T.warn))}
+              {a.near.map(l => row("n" + l.id, named(l.icon, l.name), `${l.pct.toFixed(0)}% usado`, T.orange))}
             </div>
           )}
-          {msgs.map((m, i) => (
-            <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", marginBottom: 10 }}>
-              <div style={{ maxWidth: "88%", whiteSpace: "pre-wrap", lineHeight: 1.5, fontSize: 13, padding: "9px 12px", borderRadius: 14, background: m.role === "user" ? T.accent : T.accentLt, color: m.role === "user" ? "#fff" : T.text, border: m.role === "user" ? "none" : `1px solid ${T.border}` }}>{m.content}</div>
+
+          {a.growth.length > 0 && (
+            <div style={box}>
+              {title("Donde más creció el gasto")}
+              {a.growth.map(g => row("g" + g.id, named(g.icon, g.name), g.pct === null ? `Nuevo: ${fmt(g.cur)}` : `+${fmt(g.diff)} (+${g.pct.toFixed(0)}%)`, T.warn))}
             </div>
-          ))}
-          {loading && <div style={{ fontSize: 12, color: T.muted, padding: "4px 2px" }}>Analizando tus gastos…</div>}
-          {error && <div style={{ fontSize: 12, color: T.warn, background: T.warnLt, borderRadius: 10, padding: "8px 10px", marginTop: 6 }}>{error}</div>}
-          <div ref={endRef} />
+          )}
+
+          {a.top3.length > 0 && (
+            <div style={box}>
+              {title(`Tus 3 mayores gastos son el ${a.top3pct.toFixed(0)}% del total`)}
+              {a.top3.map((t, i) => row("t" + i, named(t.icon, t.name), fmt(t.amount)))}
+            </div>
+          )}
+
+          {a.repeated.length > 0 && (
+            <div style={box}>
+              {title("Gastos que se repiten (revisalos)")}
+              {a.repeated.map((r, i) => row("r" + i, <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.desc} · {r.n} veces</span>, fmt(r.total)))}
+            </div>
+          )}
+
+          <div style={{ ...box, background: "#fff8e1", border: "1px solid #f4c430" }}>
+            {title("Dónde recortar")}
+            {a.backToPrev > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>Si volvés al nivel del mes pasado en las categorías que crecieron, ahorrarías unos <b>{fmt(a.backToPrev)}</b>.</p>}
+            {a.tenPct > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>Recortar apenas un 10% en tus 3 mayores categorías libera <b>{fmt(a.tenPct)}</b>.</p>}
+            {a.growth[0] && <p style={{ fontSize: 13, color: T.text, margin: 0, lineHeight: 1.5 }}>Empezá por <b>{a.growth[0].name}</b>: es donde más subió.</p>}
+            {a.backToPrev <= 0 && a.tenPct <= 0 && <p style={{ fontSize: 13, color: T.muted, margin: 0 }}>Todavía no hay datos suficientes para sugerir recortes.</p>}
+          </div>
+          <p style={{ fontSize: 10, color: T.subtle, textAlign: "center", margin: "4px 0 0" }}>Análisis automático con tus datos, sin costo.</p>
         </div>
-        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} placeholder="Preguntale a tu asesor…"
-            style={{ flex: 1, background: T.bg, border: `1.5px solid ${T.border}`, borderRadius: 12, padding: "10px 13px", color: T.text, fontSize: 14, outline: "none", fontFamily: "inherit" }} />
-          <Btn onClick={() => send()} style={{ padding: "10px 16px", opacity: loading || !input.trim() ? .6 : 1 }}>Enviar</Btn>
-        </div>
-      </div>
+      )}
     </Modal>
   );
 }
@@ -2384,7 +2400,7 @@ export default function App() {
               <path d="M14 6l1.8 4.6L20.5 12l-4.7 1.4L14 18l-1.8-4.6L7.5 12l4.7-1.4z" fill="white"/>
               <path d="M20 17l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="white"/>
             </svg>
-            <span style={{ fontSize: 8, color: "rgba(255,255,255,.85)", fontWeight: 600, letterSpacing: .3 }}>Asesor IA</span>
+            <span style={{ fontSize: 8, color: "rgba(255,255,255,.85)", fontWeight: 600, letterSpacing: .3 }}>Asesor</span>
           </button>
         </div>
       </div>
@@ -2648,7 +2664,7 @@ export default function App() {
       {/* Modals */}
       {modal === "add"      && <ExpenseModal categories={categories} onSave={addExpense} onClose={() => setModal(null)} onAddCategory={addCategoryInline} defaultDate={filterMode === "day" ? filterDay : filterMode === "week" ? weekRange.from : filterMode === "month" ? filterMonth + "-01" : today()} />}
       {modal === "budget"   && <BudgetModal budgets={budgets} categories={categories} expenses={expenses} onSave={saveBudgets} onClose={() => setModal(null)} budgetChecked={budgetChecked} onSaveChecked={saveBudgetChecked} />}
-      {modal === "advisor"  && <AdvisorModal expenses={expenses} categories={categories} budgets={budgets} currency={currency} onClose={() => setModal(null)} />}
+      {modal === "advisor"  && <AdvisorModal expenses={expenses} categories={categories} budgets={budgets} onClose={() => setModal(null)} />}
       {modal === "cats"     && <CatModal categories={categories} onChange={saveCats} onClose={() => setModal(null)} />}
       {modal === "currency" && <CurrencyModal currency={currency} onSave={saveCurrency} onClose={() => setModal(null)} />}
       {selectedCat          && <CatDetailModal cat={selectedCat} expenses={monthExp} onClose={() => setSelectedCat(null)} />}
