@@ -1020,12 +1020,15 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
 }
 
 // ── Asesor (sin IA, reglas locales, costo cero) ──────────────
-function analyzeSpending({ expenses, categories, budgets }) {
+function analyzeSpending({ expenses, categories, budgets, monthKey }) {
   const now = new Date();
-  const day = now.getDate();
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const curKey = now.toISOString().slice(0, 7);
-  const prevKey = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().slice(0, 7);
+  const realKey = now.toLocaleDateString("sv-SE").slice(0, 7);
+  const curKey = monthKey || realKey;
+  const isCurrent = curKey === realKey;
+  const [cy, cm] = curKey.split("-").map(Number);
+  const daysInMonth = new Date(cy, cm, 0).getDate();
+  const day = isCurrent ? now.getDate() : daysInMonth;
+  const prevKey = new Date(cy, cm - 2, 1).toLocaleDateString("sv-SE").slice(0, 7);
   const pad = n => String(n).padStart(2, "0");
   const catMap = Object.fromEntries(categories.map(c => [c.id, c]));
 
@@ -1036,7 +1039,7 @@ function analyzeSpending({ expenses, categories, budgets }) {
   const byCat = arr => { const o = {}; arr.forEach(e => { o[e.catId] = (o[e.catId] || 0) + e.amount; }); return o; };
 
   const curTotal = sum(cur), prevTotal = sum(prevFull), prevSameTotal = sum(prevSame);
-  const projected = day > 0 ? (curTotal / day) * daysInMonth : curTotal;
+  const projected = isCurrent && day > 0 ? (curTotal / day) * daysInMonth : curTotal;
   const curCat = byCat(cur), prevCat = byCat(prevSame);
 
   // Categorías que crecieron vs. mismo tramo del mes anterior
@@ -1074,11 +1077,19 @@ function analyzeSpending({ expenses, categories, budgets }) {
   const backToPrev = growth.reduce((t, g) => t + (g.prev > 0 ? g.diff : g.diff * 0.5), 0);
   const tenPct = top3.reduce((t, x) => t + x.amount * 0.1, 0);
 
-  return { day, daysInMonth, curKey, prevKey, curTotal, prevTotal, prevSameTotal, projected, growth, over, near, totalLimit, period, repeated, top3, top3pct, backToPrev, tenPct, hasData: curTotal > 0 || prevTotal > 0 };
+  return { isCurrent, day, daysInMonth, curKey, prevKey, curTotal, prevTotal, prevSameTotal, projected, growth, over, near, totalLimit, period, repeated, top3, top3pct, backToPrev, tenPct, hasData: curTotal > 0 || prevTotal > 0 };
 }
 
-function AdvisorModal({ expenses, categories, budgets, onClose }) {
-  const a = useMemo(() => analyzeSpending({ expenses, categories, budgets }), [expenses, categories, budgets]);
+function AdvisorModal({ expenses, categories, budgets, budgetHistory = {}, onClose }) {
+  const realKey = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+  const [monthKey, setMonthKey] = useState(realKey);
+  const months = useMemo(() => {
+    const set = new Set(expenses.map(e => e.date.slice(0, 7))); set.add(realKey);
+    return [...set].sort().reverse();
+  }, [expenses, realKey]);
+  const idx = months.indexOf(monthKey);
+  const monthBudgets = monthKey === realKey ? budgets : (budgetHistory[monthKey] || budgets);
+  const a = useMemo(() => analyzeSpending({ expenses, categories, budgets: monthBudgets, monthKey }), [expenses, categories, monthBudgets, monthKey]);
   const diff = a.curTotal - a.prevSameTotal;
   const diffPct = a.prevSameTotal > 0 ? diff / a.prevSameTotal * 100 : null;
   const box = { background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 14, padding: "12px 14px", marginBottom: 10 };
@@ -1093,17 +1104,27 @@ function AdvisorModal({ expenses, categories, budgets, onClose }) {
 
   return (
     <Modal title="💡 Asesor de gastos" onClose={onClose} wide={true}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 12 }}>
+        <button onClick={() => idx < months.length - 1 && setMonthKey(months[idx + 1])} disabled={idx >= months.length - 1}
+          style={{ background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 10, width: 36, height: 36, fontSize: 18, color: T.accent, cursor: "pointer", opacity: idx >= months.length - 1 ? .35 : 1 }}>‹</button>
+        <select value={monthKey} onChange={e => setMonthKey(e.target.value)}
+          style={{ background: T.bg, border: `1.5px solid ${T.border}`, borderRadius: 10, padding: "8px 12px", fontSize: 14, fontWeight: 700, color: T.text, fontFamily: "inherit", cursor: "pointer" }}>
+          {months.map(m => <option key={m} value={m}>{m}{m === realKey ? " (actual)" : ""}</option>)}
+        </select>
+        <button onClick={() => idx > 0 && setMonthKey(months[idx - 1])} disabled={idx <= 0}
+          style={{ background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 10, width: 36, height: 36, fontSize: 18, color: T.accent, cursor: "pointer", opacity: idx <= 0 ? .35 : 1 }}>›</button>
+      </div>
       {!a.hasData ? (
-        <p style={{ fontSize: 13, color: T.muted }}>Todavía no hay gastos de este mes ni del anterior para analizar. Cargá algunos y volvé.</p>
+        <p style={{ fontSize: 13, color: T.muted }}>No hay gastos en {a.curKey} ni en {a.prevKey} para analizar.</p>
       ) : (
         <div style={{ maxHeight: "68vh", overflowY: "auto", paddingRight: 2 }}>
           <div style={box}>
-            {title(`Resumen · día ${a.day} de ${a.daysInMonth}`)}
-            {row("c", "Gastado este mes", fmt(a.curTotal))}
-            {row("p", "Mismo tramo del mes anterior", fmt(a.prevSameTotal))}
+            {title(a.isCurrent ? `Resumen · día ${a.day} de ${a.daysInMonth}` : `Resumen · ${a.curKey} completo`)}
+            {row("c", a.isCurrent ? "Gastado este mes" : `Gastado en ${a.curKey}`, fmt(a.curTotal))}
+            {row("p", a.isCurrent ? "Mismo tramo del mes anterior" : `Mes anterior (${a.prevKey})`, fmt(a.prevSameTotal))}
             {diffPct !== null && row("d", diff > 0 ? "Gastás más" : "Gastás menos", `${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))} (${Math.abs(diffPct).toFixed(0)}%)`, diff > 0 ? T.warn : T.accentMd)}
-            {row("f", "Proyección a fin de mes", fmt(a.projected), a.prevTotal > 0 && a.projected > a.prevTotal ? T.warn : T.text)}
-            {a.prevTotal > 0 && row("pt", "Total mes anterior", fmt(a.prevTotal))}
+            {a.isCurrent && row("f", "Proyección a fin de mes", fmt(a.projected), a.prevTotal > 0 && a.projected > a.prevTotal ? T.warn : T.text)}
+            {a.isCurrent && a.prevTotal > 0 && row("pt", "Total mes anterior", fmt(a.prevTotal))}
             {a.totalLimit > 0 && row("l", "Límite total de presupuesto", fmt(a.totalLimit), a.projected > a.totalLimit ? T.warn : T.accentMd)}
           </div>
 
@@ -1137,10 +1158,10 @@ function AdvisorModal({ expenses, categories, budgets, onClose }) {
           )}
 
           <div style={{ ...box, background: "#fff8e1", border: "1px solid #f4c430" }}>
-            {title("Dónde recortar")}
-            {a.backToPrev > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>Si volvés al nivel del mes pasado en las categorías que crecieron, ahorrarías unos <b>{fmt(a.backToPrev)}</b>.</p>}
-            {a.tenPct > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>Recortar apenas un 10% en tus 3 mayores categorías libera <b>{fmt(a.tenPct)}</b>.</p>}
-            {a.growth[0] && <p style={{ fontSize: 13, color: T.text, margin: 0, lineHeight: 1.5 }}>Empezá por <b>{a.growth[0].name}</b>: es donde más subió.</p>}
+            {title(a.isCurrent ? "Dónde recortar" : "Dónde se pudo recortar")}
+            {a.backToPrev > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>{a.isCurrent ? "Si volvés al nivel del mes pasado en las categorías que crecieron, ahorrarías unos" : "Si hubieras mantenido el nivel del mes anterior en las categorías que crecieron, ahorrabas unos"} <b>{fmt(a.backToPrev)}</b>.</p>}
+            {a.tenPct > 0 && <p style={{ fontSize: 13, color: T.text, margin: "0 0 6px", lineHeight: 1.5 }}>Un recorte de apenas 10% en las 3 mayores categorías equivale a <b>{fmt(a.tenPct)}</b>.</p>}
+            {a.growth[0] && <p style={{ fontSize: 13, color: T.text, margin: 0, lineHeight: 1.5 }}>{a.isCurrent ? "Empezá por " : "Lo que más subió fue "}<b>{a.growth[0].name}</b>.</p>}
             {a.backToPrev <= 0 && a.tenPct <= 0 && <p style={{ fontSize: 13, color: T.muted, margin: 0 }}>Todavía no hay datos suficientes para sugerir recortes.</p>}
           </div>
           <p style={{ fontSize: 10, color: T.subtle, textAlign: "center", margin: "4px 0 0" }}>Análisis automático con tus datos, sin costo.</p>
@@ -2664,7 +2685,7 @@ export default function App() {
       {/* Modals */}
       {modal === "add"      && <ExpenseModal categories={categories} onSave={addExpense} onClose={() => setModal(null)} onAddCategory={addCategoryInline} defaultDate={filterMode === "day" ? filterDay : filterMode === "week" ? weekRange.from : filterMode === "month" ? filterMonth + "-01" : today()} />}
       {modal === "budget"   && <BudgetModal budgets={budgets} categories={categories} expenses={expenses} onSave={saveBudgets} onClose={() => setModal(null)} budgetChecked={budgetChecked} onSaveChecked={saveBudgetChecked} />}
-      {modal === "advisor"  && <AdvisorModal expenses={expenses} categories={categories} budgets={budgets} onClose={() => setModal(null)} />}
+      {modal === "advisor"  && <AdvisorModal expenses={expenses} categories={categories} budgets={budgets} budgetHistory={budgetHistory} onClose={() => setModal(null)} />}
       {modal === "cats"     && <CatModal categories={categories} onChange={saveCats} onClose={() => setModal(null)} />}
       {modal === "currency" && <CurrencyModal currency={currency} onSave={saveCurrency} onClose={() => setModal(null)} />}
       {selectedCat          && <CatDetailModal cat={selectedCat} expenses={monthExp} onClose={() => setSelectedCat(null)} />}
