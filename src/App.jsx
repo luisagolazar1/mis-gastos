@@ -119,22 +119,25 @@ const getBudgetPeriodRange = (period = "month") => {
   return { from: todayStr, to: todayStr, label: "hoy" };
 };
 
-const exportCSV = (expenses, catMap) => {
+const exportCSV = (expenses, catMap, currency = "") => {
   const esc = (val) => {
     const s = String(val ?? "");
-    return s.includes(";") || s.includes('"') || s.includes("\n") ? `"${s.replace(/"/g, '""')}"` : s;
+    return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const rows = [["Fecha", "Categoría", "Subcategoría", "Descripción", "Monto"]];
-  [...expenses].sort((a, b) => b.date.localeCompare(a.date)).forEach(e => {
+  const dias = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+  // Monto como número simple con coma decimal (Excel lo reconoce como número y se puede sumar)
+  const num = (n) => String(Math.round(Number(n) * 100) / 100).replace(".", ",");
+  const rows = [["Fecha", "Mes", "Año", "Día de la semana", "Categoría", "Subcategoría", "Descripción", "Monto", "Moneda"]];
+  [...expenses].sort((a, b) => a.date.localeCompare(b.date)).forEach(e => {
     const cat = catMap[e.catId];
     const sub = cat?.subcats?.find(s => s.id === e.subCatId);
-    const amountStr = Number(e.amount).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    rows.push([e.date, cat?.name || "Sin categoría", sub?.name || "", e.desc || "", amountStr]);
+    const [y, m, d] = e.date.split("-").map(Number);
+    rows.push([e.date, `${y}-${String(m).padStart(2, "0")}`, y, dias[new Date(y, m - 1, d).getDay()], cat?.name || "Sin categoría", sub?.name || "", e.desc || "", num(e.amount), currency]);
   });
   const csv = rows.map(r => r.map(esc).join(";")).join("\r\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a"); a.href = url; a.download = `mis-gastos-${today()}.csv`; a.click();
+  const a = document.createElement("a"); a.href = url; a.download = `mis-gastos-completo-${today()}.csv`; a.click();
   URL.revokeObjectURL(url);
 };
 
@@ -2736,7 +2739,7 @@ export default function App() {
         </button>
 
         {/* Exportar */}
-        <button onClick={() => exportCSV(monthExp, catMap)} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "2px 10px", borderRadius: 10, transition: "transform .15s", flex: 1 }}
+        <button onClick={() => exportCSV(expenses, catMap, currency)} style={{ background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2, padding: "2px 10px", borderRadius: 10, transition: "transform .15s", flex: 1 }}
           onMouseEnter={e => e.currentTarget.style.transform = "translateY(-2px)"}
           onMouseLeave={e => e.currentTarget.style.transform = "none"}>
           <IconExport size={24}/>
