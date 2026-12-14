@@ -1019,6 +1019,121 @@ function BudgetModal({ budgets, categories, expenses, onSave, onClose, budgetChe
   );
 }
 
+// ── Asesor IA ────────────────────────────────────────────────
+function buildAdvisorContext({ expenses, categories, budgets, currency }) {
+  const catMap = Object.fromEntries(categories.map(c => [c.id, c]));
+  const now = new Date();
+  const curMonth = now.toISOString().slice(0, 7);
+  const months = [];
+  for (let i = 0; i < 4; i++) months.push(new Date(now.getFullYear(), now.getMonth() - i, 1).toISOString().slice(0, 7));
+
+  const byMonth = {};
+  months.forEach(m => { byMonth[m] = {}; });
+  expenses.forEach(e => {
+    const m = e.date.slice(0, 7);
+    if (!byMonth[m]) return;
+    const name = catMap[e.catId]?.name || "Sin categoría";
+    byMonth[m][name] = (byMonth[m][name] || 0) + e.amount;
+  });
+  const totals = Object.fromEntries(months.map(m => [m, Math.round(Object.values(byMonth[m]).reduce((s, v) => s + v, 0))]));
+  Object.keys(byMonth).forEach(m => Object.keys(byMonth[m]).forEach(k => { byMonth[m][k] = Math.round(byMonth[m][k]); }));
+
+  const curExp = expenses.filter(e => e.date.startsWith(curMonth)).sort((a, b) => b.amount - a.amount);
+  const subTotals = {};
+  curExp.forEach(e => {
+    const cat = catMap[e.catId];
+    const sub = cat?.subcats?.find(x => x.id === e.subCatId)?.name;
+    if (!cat) return;
+    const k = sub ? `${cat.name} › ${sub}` : cat.name;
+    subTotals[k] = (subTotals[k] || 0) + e.amount;
+  });
+
+  const limits = {};
+  categories.forEach(c => { const l = Number(budgets[c.id]); if (l > 0) limits[c.name] = l; });
+
+  return {
+    moneda: currency,
+    fecha_hoy: now.toISOString().slice(0, 10),
+    mes_actual: curMonth,
+    dia_del_mes: now.getDate(),
+    total_por_mes: totals,
+    gasto_por_categoria_por_mes: byMonth,
+    gasto_mes_actual_por_subcategoria: Object.fromEntries(Object.entries(subTotals).map(([k, v]) => [k, Math.round(v)]).sort((a, b) => b[1] - a[1]).slice(0, 40)),
+    mayores_gastos_mes_actual: curExp.slice(0, 25).map(e => ({ fecha: e.date, monto: Math.round(e.amount), categoria: catMap[e.catId]?.name || "Sin categoría", detalle: e.desc || "" })),
+    presupuesto: { periodo: budgets.__period || "month", limite_total: Number(budgets.__total) || 0, limites_por_categoria: limits },
+  };
+}
+
+function AdvisorModal({ expenses, categories, budgets, currency, onClose }) {
+  const [msgs, setMsgs] = useState([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const endRef = useRef(null);
+  const context = useMemo(() => buildAdvisorContext({ expenses, categories, budgets, currency }), [expenses, categories, budgets, currency]);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [msgs, loading]);
+
+  const send = async (text) => {
+    const content = (text ?? input).trim();
+    if (!content || loading) return;
+    const next = [...msgs, { role: "user", content }];
+    setMsgs(next); setInput(""); setError(""); setLoading(true);
+    try {
+      const r = await fetch("/api/advisor", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: next, context }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "No se pudo consultar al asesor.");
+      setMsgs([...next, { role: "assistant", content: data.reply }]);
+    } catch (e) {
+      setError(e.message || "Error de conexión.");
+    } finally { setLoading(false); }
+  };
+
+  const quick = [
+    "¿Dónde puedo recortar este mes?",
+    "¿Qué categorías crecieron más vs. el mes pasado?",
+    "¿Voy bien con mi presupuesto?",
+    "Armame un plan para ahorrar 10% más",
+  ];
+
+  return (
+    <Modal title="🤖 Asesor IA" onClose={onClose} wide={true}>
+      <div style={{ display: "flex", flexDirection: "column", height: "min(62vh, 520px)" }}>
+        <div style={{ flex: 1, overflowY: "auto", paddingRight: 4 }}>
+          {msgs.length === 0 && (
+            <div>
+              <p style={{ fontSize: 13, color: T.muted, marginBottom: 12, lineHeight: 1.5 }}>
+                Analizo tus gastos, categorías y presupuestos reales para decirte dónde recortar. Preguntame lo que quieras:
+              </p>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {quick.map(q => (
+                  <button key={q} onClick={() => send(q)} style={{ textAlign: "left", background: T.accentLt, border: `1px solid ${T.border}`, borderRadius: 12, padding: "10px 12px", color: T.text, fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>{q}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {msgs.map((m, i) => (
+            <div key={i} style={{ display: "flex", justifyContent: m.role === "user" ? "flex-end" : "flex-start", marginBottom: 10 }}>
+              <div style={{ maxWidth: "88%", whiteSpace: "pre-wrap", lineHeight: 1.5, fontSize: 13, padding: "9px 12px", borderRadius: 14, background: m.role === "user" ? T.accent : T.accentLt, color: m.role === "user" ? "#fff" : T.text, border: m.role === "user" ? "none" : `1px solid ${T.border}` }}>{m.content}</div>
+            </div>
+          ))}
+          {loading && <div style={{ fontSize: 12, color: T.muted, padding: "4px 2px" }}>Analizando tus gastos…</div>}
+          {error && <div style={{ fontSize: 12, color: T.warn, background: T.warnLt, borderRadius: 10, padding: "8px 10px", marginTop: 6 }}>{error}</div>}
+          <div ref={endRef} />
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && send()} placeholder="Preguntale a tu asesor…"
+            style={{ flex: 1, background: T.bg, border: `1.5px solid ${T.border}`, borderRadius: 12, padding: "10px 13px", color: T.text, fontSize: 14, outline: "none", fontFamily: "inherit" }} />
+          <Btn onClick={() => send()} style={{ padding: "10px 16px", opacity: loading || !input.trim() ? .6 : 1 }}>Enviar</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function CatModal({ categories, onChange, onClose }) {
   const [cats, setCats] = useState(categories.map(c => ({ ...c, subcats: [...(c.subcats || [])] })));
   const [newName, setNewName] = useState("");
@@ -2263,6 +2378,14 @@ export default function App() {
             </svg>
             <span style={{ fontSize: 8, color: "rgba(255,255,255,.85)", fontWeight: 600, letterSpacing: .3 }}>Presupuesto</span>
           </button>
+          <button onClick={() => setModal("advisor")} style={{ background: "rgba(255,255,255,.12)", border: "1px solid rgba(255,255,255,.25)", borderRadius: 10, padding: "5px 8px", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
+            <svg width="22" height="22" viewBox="0 0 28 28" fill="none">
+              <rect width="28" height="28" rx="7" fill="#8e44ad"/>
+              <path d="M14 6l1.8 4.6L20.5 12l-4.7 1.4L14 18l-1.8-4.6L7.5 12l4.7-1.4z" fill="white"/>
+              <path d="M20 17l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z" fill="white"/>
+            </svg>
+            <span style={{ fontSize: 8, color: "rgba(255,255,255,.85)", fontWeight: 600, letterSpacing: .3 }}>Asesor IA</span>
+          </button>
         </div>
       </div>
 
@@ -2525,6 +2648,7 @@ export default function App() {
       {/* Modals */}
       {modal === "add"      && <ExpenseModal categories={categories} onSave={addExpense} onClose={() => setModal(null)} onAddCategory={addCategoryInline} defaultDate={filterMode === "day" ? filterDay : filterMode === "week" ? weekRange.from : filterMode === "month" ? filterMonth + "-01" : today()} />}
       {modal === "budget"   && <BudgetModal budgets={budgets} categories={categories} expenses={expenses} onSave={saveBudgets} onClose={() => setModal(null)} budgetChecked={budgetChecked} onSaveChecked={saveBudgetChecked} />}
+      {modal === "advisor"  && <AdvisorModal expenses={expenses} categories={categories} budgets={budgets} currency={currency} onClose={() => setModal(null)} />}
       {modal === "cats"     && <CatModal categories={categories} onChange={saveCats} onClose={() => setModal(null)} />}
       {modal === "currency" && <CurrencyModal currency={currency} onSave={saveCurrency} onClose={() => setModal(null)} />}
       {selectedCat          && <CatDetailModal cat={selectedCat} expenses={monthExp} onClose={() => setSelectedCat(null)} />}
